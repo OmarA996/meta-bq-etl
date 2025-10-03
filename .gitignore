@@ -1,0 +1,6 @@
+# Ignore secrets and temp files
+.env
+*.pyc
+__pycache__/
+.venv/
+.DS_Store
