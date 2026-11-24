@@ -1,88 +1,80 @@
-# BigQuery Ads ETL (Baby Steps)
+# meta-bq-etl
 
-This tiny project loads a sample ads row into **BigQuery** so you can connect **Looker Studio**.
-Later, replace the sample with your real Meta/Google Ads pull.
+Create a daily ad-metrics table in **BigQuery** with the schema ad reporting actually needs — spend, impressions, clicks, link clicks, add-to-cart, initiate-checkout, purchases, revenue — then point **Looker Studio** at it.
 
----
-## 0) One-time setup (super simple)
-1) Install Google Cloud CLI and login:
-   ```bash
-   gcloud init
-   gcloud auth application-default login
-   ```
-2) Set your project:
-   ```bash
-   gcloud config set project PROJECT_ID
-   ```
+Right now this is a working starter: it provisions the dataset and table idempotently and loads one sample row so you can prove the whole path end-to-end in about five minutes. The Meta Marketing API pull is the next milestone — see [Roadmap](#roadmap).
 
----
-## 1) Get the code running locally
-1) Create a `.env` file next to `main.py` with your settings:
-   ```
-   PROJECT_ID=YOUR_PROJECT_ID
-   BQ_DATASET=ads_reporting
-   BQ_TABLE=daily_ad_metrics
-   BQ_LOCATION=europe-west1
-   ```
-2) Install Python deps:
-   ```bash
-   pip install -r requirements.txt
-   ```
-3) Run it:
-   ```bash
-   python main.py
-   ```
-   What happens:
-   - Creates the BigQuery **dataset** (folder) if missing.
-   - Creates the **table** with the right columns if missing.
-   - Loads one sample row for **yesterday**.
+## Why
 
----
-## 2) See your data in BigQuery
-- Open BigQuery in the Cloud Console → your project → dataset `ads_reporting` → table `daily_ad_metrics`.
-- Click **Preview** to see the row.
-- Optional test query:
-  ```sql
-  SELECT date, platform, spend, clicks, impressions
-  FROM `PROJECT_ID.ads_reporting.daily_ad_metrics`
-  ORDER BY date DESC
-  LIMIT 10;
-  ```
+Every ad report starts with the same plumbing: get daily spend and funnel metrics into a warehouse without paying per-row for a connector. This repo is that plumbing, in ~100 lines you can read in one sitting.
 
----
-## 3) Connect Looker Studio
-1) In Looker Studio → **Create → Data Source → BigQuery**.
-2) Pick your `PROJECT_ID` → dataset `ads_reporting` → table `daily_ad_metrics`.
-3) Build a simple chart with metrics:
-   - CTR = Clicks / Impressions
-   - CPC = Spend / Clicks
-   - CPM = Spend / Impressions * 1000
-   - ROAS = Revenue / Spend
+## Schema
 
----
-## 4) Make it automatic (optional, later)
-You can run this daily with **Cloud Run Jobs + Cloud Scheduler**:
-1) Build a Docker image:
-   ```bash
-   gcloud builds submit --tag gcr.io/PROJECT_ID/bq-ads-etl:v1
-   ```
-2) Create the job:
-   ```bash
-   gcloud run jobs create bq-ads-etl      --image gcr.io/PROJECT_ID/bq-ads-etl:v1      --region europe-west1      --set-env-vars PROJECT_ID=PROJECT_ID,BQ_DATASET=ads_reporting,BQ_TABLE=daily_ad_metrics,BQ_LOCATION=europe-west1
-   ```
-3) Give the job BigQuery permissions (one-time):
-   ```bash
-   SA=$(gcloud run jobs describe bq-ads-etl --region europe-west1 --format='value(template.template.spec.serviceAccountName)')
-   gcloud projects add-iam-policy-binding PROJECT_ID      --member="serviceAccount:$SA"      --role="roles/bigquery.dataEditor"
-   ```
-4) Schedule nightly at 00:20 Cairo:
-   ```bash
-   gcloud scheduler jobs create http bq-ads-etl-nightly      --schedule="20 0 * * *"      --time-zone="Africa/Cairo"      --uri="$(gcloud run jobs describe bq-ads-etl --region europe-west1 --format='value(uri)')"      --http-method=POST
-   ```
+| Field | Type | Notes |
+|---|---|---|
+| `date` | DATE | required, one row per day per entity |
+| `platform` | STRING | required, e.g. `META` |
+| `account_id` | STRING | `act_...` |
+| `campaign_id` / `adset_id` / `ad_id` | STRING | hierarchy |
+| `currency` | STRING | account currency, never mixed across rows |
+| `spend` | NUMERIC | |
+| `impressions`, `clicks`, `link_clicks` | INT64 | keep both click types — they differ |
+| `add_to_cart`, `initiate_checkout`, `purchases` | INT64 | funnel steps |
+| `revenue` | NUMERIC | platform-attributed, not verified revenue |
 
----
-## 5) Next step: real ads data
-- Replace the `fetch_sample_rows()` in `main.py` with your real API call(s) and map fields to the same keys.
-- You can batch-load many rows per day — BigQuery handles it efficiently.
+## Quickstart
 
-✅ That’s it! Run once locally, see your row in BigQuery, then hook up Looker Studio.
+```bash
+pip install -r requirements.txt
+gcloud auth application-default login
+```
+
+Create `.env`:
+
+```env
+PROJECT_ID=your-gcp-project
+BQ_DATASET=ads_reporting
+BQ_TABLE=daily_ad_metrics
+BQ_LOCATION=europe-west1
+```
+
+Run it:
+
+```bash
+python main.py
+```
+
+That creates the dataset and table if missing and appends one sample row for yesterday.
+
+Derived metrics once loaded:
+
+```sql
+SELECT
+  date,
+  SAFE_DIVIDE(clicks, impressions)      AS ctr,
+  SAFE_DIVIDE(spend, clicks)            AS cpc,
+  SAFE_DIVIDE(spend, impressions) * 1000 AS cpm,
+  SAFE_DIVIDE(revenue, spend)           AS roas
+FROM `PROJECT.ads_reporting.daily_ad_metrics`
+ORDER BY date DESC
+LIMIT 30;
+```
+
+## Scheduling
+
+`Dockerfile` is included. Build, deploy as a Cloud Run Job, and fire it with Cloud Scheduler — commands are in the original setup notes in the commit history.
+
+## Roadmap
+
+- [ ] Real Meta Marketing API ingest (insights endpoint, `time_increment=1`, level = ad)
+- [ ] Incremental loads keyed on `date` + entity id, instead of append-only
+- [ ] Backfill window argument (`--since`, `--until`)
+- [ ] Rate-limit handling and retry with backoff — the API will 429 you
+- [ ] Google Ads as a second source behind the same schema
+- [ ] Tests
+
+Contributions welcome. If you run Meta ads and want parity with a specific dashboard, open an issue with the metric you're missing.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
